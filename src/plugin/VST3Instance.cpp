@@ -31,6 +31,15 @@ namespace {
 
 class PluginFrame : public IPlugFrame, public Linux::IRunLoop {
 public:
+    ~PluginFrame() {
+        for (auto& [handler, timer] : m_timers) {
+            timer->stop();
+            delete timer;
+        }
+        for (auto& [fd, notifier] : m_fdNotifiers)
+            delete notifier;
+    }
+
     void setHostWindow(QWidget* w) { m_window = w; }
 
     tresult PLUGIN_API resizeView(IPlugView* view, ViewRect* newSize) override {
@@ -42,7 +51,9 @@ public:
 
     tresult PLUGIN_API registerEventHandler(Linux::IEventHandler* handler, Linux::FileDescriptor fd) override {
         if (m_fdNotifiers.count(fd)) return kResultFalse;
-        auto* notifier = new QSocketNotifier(fd, QSocketNotifier::Read, m_window);
+        // Parentless so the host window can be destroyed while the plugin's
+        // idle timer still holds this frame.
+        auto* notifier = new QSocketNotifier(fd, QSocketNotifier::Read);
         QObject::connect(notifier, &QSocketNotifier::activated, [handler](int fd) {
             handler->onFDIsSet(fd);
         });
@@ -52,7 +63,7 @@ public:
 
     tresult PLUGIN_API unregisterEventHandler(Linux::IEventHandler* handler) override {
         for (auto it = m_fdNotifiers.begin(); it != m_fdNotifiers.end(); ++it) {
-            it->second->deleteLater();
+            delete it->second;
             m_fdNotifiers.erase(it);
             return kResultTrue;
         }
@@ -62,7 +73,7 @@ public:
     tresult PLUGIN_API registerTimer(Linux::ITimerHandler* handler, Linux::TimerInterval ms) override {
         for (auto& [h, t] : m_timers)
             if (h == handler) return kResultFalse;
-        auto* timer = new QTimer(m_window);
+        auto* timer = new QTimer();
         QObject::connect(timer, &QTimer::timeout, [handler]() { handler->onTimer(); });
         timer->start(static_cast<int>(ms));
         m_timers.push_back({handler, timer});
@@ -73,7 +84,7 @@ public:
         for (auto it = m_timers.begin(); it != m_timers.end(); ++it) {
             if (it->first == handler) {
                 it->second->stop();
-                it->second->deleteLater();
+                delete it->second;
                 m_timers.erase(it);
                 return kResultTrue;
             }
@@ -279,6 +290,14 @@ VST3Instance::VST3Instance() = default;
 VST3Instance::~VST3Instance() {
     destroyEditor();
     deactivate();
+    // The plugin's VST3 idle timer holds a pointer to PluginFrame (our
+    // Linux::IRunLoop). Terminate the component/controller while the frame is
+    // still alive so the timer can unregister; otherwise ~IPlugVST3() crashes
+    // when it stops a timer that points at an already deleted frame.
+    if (m_separateController && m_controller)
+        m_controller->terminate();
+    if (m_component)
+        m_component->terminate();
     if (m_controllerCP && m_componentCP) {
         m_controllerCP->disconnect(m_componentCP);
         m_componentCP->disconnect(m_controllerCP);
@@ -286,6 +305,11 @@ VST3Instance::~VST3Instance() {
     m_audioProcessor = nullptr;
     m_controller = nullptr;
     m_component = nullptr;
+    if (m_frameImpl) {
+        delete static_cast<PluginFrame*>(m_frameImpl);
+        m_frameImpl = nullptr;
+        m_frame = nullptr;
+    }
 }
 
 bool VST3Instance::load(const QString& path) {
@@ -824,6 +848,8 @@ void* VST3Instance::createEditor(void* parentWindow) {
                 frame->setHostWindow(parentWidget);
                 m_frameImpl = frame;
                 m_frame = frame;
+            } else {
+                static_cast<PluginFrame*>(m_frameImpl)->setHostWindow(parentWidget);
             }
             m_frame->addRef();
             view->setFrame(m_frame);
@@ -859,11 +885,8 @@ void VST3Instance::destroyEditor() {
     m_editorView->removed();
     m_editorView->release();
     m_editorView = nullptr;
-    if (m_frameImpl) {
-        delete static_cast<PluginFrame*>(m_frameImpl);
-        m_frameImpl = nullptr;
-        m_frame = nullptr;
-    }
+    // Keep PluginFrame alive until ~VST3Instance(): the plugin's idle timer
+    // still references it and is only stopped by terminate().
 }
 
 void VST3Instance::resizeEditor(int width, int height) {
