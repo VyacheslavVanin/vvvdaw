@@ -136,12 +136,13 @@ public:
                 e.type = Steinberg::Vst::Event::kNoteOnEvent;
                 e.noteOn.noteId = -1;
                 e.noteOn.pitch = m.data1;
-                e.noteOn.velocity = m.data2;
+                // VST3 velocities are normalised to 0..1; MidiBuffer stores 0..127.
+                e.noteOn.velocity = m.data2 / 127.0f;
             } else if ((status & 0xF0) == 0x80 || ((status & 0xF0) == 0x90 && m.data2 == 0)) {
                 e.type = Steinberg::Vst::Event::kNoteOffEvent;
                 e.noteOff.noteId = -1;
                 e.noteOff.pitch = m.data1;
-                e.noteOff.velocity = m.data2;
+                e.noteOff.velocity = m.data2 / 127.0f;
             } else {
                 continue;
             }

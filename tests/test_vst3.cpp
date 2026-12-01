@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -135,6 +136,7 @@ private slots:
     void expandMonoHostToStereoBusUsesPersistentStorage();
     void stereoBusMapsHostBuffersDirectly();
     void monoInputPluginOnStereoBusDoesNotCrash();
+    void hostEventVelocityIsNormalized();
 
     void moduleInfoParsesStandardJson();
     void moduleInfoParsesTrailingCommas();
@@ -400,6 +402,36 @@ void Vst3ScanTest::monoInputPluginOnStereoBusDoesNotCrash() {
     });
     QVERIFY2(survived, "VST3 process() crashed with a mono-input plugin on a stereo bus");
     QVERIFY(ok);
+}
+
+void Vst3ScanTest::hostEventVelocityIsNormalized() {
+    // VST3 NoteOnEvent::velocity is normalised to 0..1. MidiBuffer stores the
+    // raw MIDI byte 0..127; sending the raw value made iPlug2 multiply it by
+    // 127 again and wrap uint8 at max velocity (127 -> 1, almost silent).
+    MidiBuffer midi;
+    midi.push_back({0, 0x90, 60, 127});
+    midi.push_back({0, 0x90, 64, 64});
+    midi.push_back({0, 0x80, 60, 0});
+
+    HostEventList events;
+    events.setFromMidi(&midi);
+    QCOMPARE(events.getEventCount(), 3);
+
+    Steinberg::Vst::Event e{};
+    QCOMPARE(events.getEvent(0, e), Steinberg::kResultTrue);
+    QCOMPARE(e.type, Steinberg::Vst::Event::kNoteOnEvent);
+    QCOMPARE(e.noteOn.pitch, 60);
+    QVERIFY(std::fabs(e.noteOn.velocity - 1.0f) < 1e-6f);
+
+    QCOMPARE(events.getEvent(1, e), Steinberg::kResultTrue);
+    QCOMPARE(e.type, Steinberg::Vst::Event::kNoteOnEvent);
+    QCOMPARE(e.noteOn.pitch, 64);
+    QVERIFY(std::fabs(e.noteOn.velocity - 64.0f / 127.0f) < 1e-6f);
+
+    QCOMPARE(events.getEvent(2, e), Steinberg::kResultTrue);
+    QCOMPARE(e.type, Steinberg::Vst::Event::kNoteOffEvent);
+    QCOMPARE(e.noteOff.pitch, 60);
+    QVERIFY(std::fabs(e.noteOff.velocity) < 1e-6f);
 }
 
 void Vst3ScanTest::moduleInfoParsesStandardJson() {
