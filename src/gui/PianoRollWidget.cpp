@@ -92,6 +92,30 @@ bool PianoRollWidget::reload() {
     return true;
 }
 
+void PianoRollWidget::centerVerticallyOnNotes() {
+    MidiClip* c = clip();
+    if (!c || c->notes().empty())
+        return;
+    QScrollArea* area = enclosingScrollArea();
+    if (!area)
+        return;
+
+    // pitchToY() decreases as pitch rises, so the highest pitch gives the
+    // smallest y and the lowest pitch the largest.
+    const auto& notes = c->notes();
+    int minY = pitchToY(notes.front().pitch);
+    int maxY = minY + kRowHeight;
+    for (size_t i = 1; i < notes.size(); ++i) {
+        int y = pitchToY(notes[i].pitch);
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y + kRowHeight);
+    }
+
+    QScrollBar* vbar = area->verticalScrollBar();
+    const int target = (minY + maxY) / 2 - area->viewport()->height() / 2;
+    vbar->setValue(std::clamp(target, 0, vbar->maximum()));
+}
+
 int64_t PianoRollWidget::xToTick(int x) const {
     return static_cast<int64_t>((x - kKeysWidth) / m_pixelsPerTick);
 }

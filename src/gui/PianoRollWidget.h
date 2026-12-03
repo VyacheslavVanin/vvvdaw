@@ -21,6 +21,10 @@ public:
                     QWidget* parent = nullptr);
 
     bool reload();
+    // Scroll the enclosing area so the clip's notes are centred vertically in
+    // the viewport. Does nothing when the clip has no notes. Horizontal scroll
+    // is left untouched.
+    void centerVerticallyOnNotes();
     int trackIndex() const { return m_trackIndex; }
     int64_t eventId() const { return m_eventId; }
     int snapDiv() const { return m_snapDiv; }

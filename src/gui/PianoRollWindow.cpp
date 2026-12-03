@@ -16,6 +16,8 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QCloseEvent>
+#include <QShowEvent>
+#include <QTimer>
 #include <QShortcut>
 #include <QWheelEvent>
 #include <QSignalBlocker>
@@ -359,4 +361,17 @@ void PianoRollWindow::closeEvent(QCloseEvent* event) {
     m_engine.cancelPreviewNotes(m_trackIndex);
     emit windowClosed();
     QWidget::closeEvent(event);
+}
+
+void PianoRollWindow::showEvent(QShowEvent* event) {
+    QWidget::showEvent(event);
+    if (m_didInitialCenter)
+        return;
+    m_didInitialCenter = true;
+    // Defer so the layout (and therefore the scrollbar range and viewport
+    // size) has settled before centring on the notes.
+    QTimer::singleShot(0, this, [this] {
+        if (m_widget)
+            m_widget->centerVerticallyOnNotes();
+    });
 }

@@ -23,6 +23,7 @@ public:
 
     bool reload();
     void setPlayheadSample(int64_t sample);
+    void showEvent(QShowEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
 
 signals:
@@ -49,4 +50,5 @@ private:
     ControlEventEditorWidget* m_controlEditor = nullptr;
     QComboBox* m_channelCombo = nullptr;
     bool m_syncingScroll = false;
+    bool m_didInitialCenter = false;
 };

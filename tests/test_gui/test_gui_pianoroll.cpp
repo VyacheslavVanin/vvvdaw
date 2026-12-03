@@ -75,6 +75,9 @@ private slots:
     void controlLaneEditorDrawsAndDeletesEvents();
     void velocityBarsAreNarrowAndAnchoredAtNoteStart();
     void selectedVelocityBarRendersOnTop();
+    void pianoRollOpensCenteredVerticallyOnNotes();
+    void pianoRollEmptyClipDoesNotScroll();
+    void pianoRollVerticalCenterClampsAtEdges();
 private:
     GuiTestEnv m_env;
 };
@@ -360,6 +363,123 @@ void PianoRollTest::selectedVelocityBarRendersOnTop() {
     // Selecting the earlier note promotes its bar to the front (cyan).
     vel.setSelection({a});
     QCOMPARE(render().pixelColor(56 + 2, 40), QColor("#66ccff"));
+}
+
+
+void PianoRollTest::pianoRollOpensCenteredVerticallyOnNotes() {
+    Project project;
+    project.addMidiTrack("Midi 1");
+    auto clip = std::make_shared<MidiClip>();
+    clip->setLengthTicks(MidiClip::kPPQ * 16);
+    MidiEvent ev;
+    ev.setClip(clip);
+    ev.setStartSample(0);
+    ev.setDurationSample(48000);
+    project.tracks()[0].addMidiEvent(ev);
+    clip->addNote(60, 100, 0, MidiClip::kPPQ);
+    clip->addNote(100, 100, MidiClip::kPPQ, MidiClip::kPPQ);
+
+    Settings settings;
+    AudioEngine engine;
+    MainWindow window(project, engine, settings);
+    window.show();
+    window.openPianoRoll(0, project.tracks()[0].midiEvents()[0].id());
+    QCoreApplication::processEvents();
+
+    auto* widget = window.m_pianoRollWindows[0]->findChild<PianoRollWidget*>();
+    QVERIFY(widget);
+    auto* area = widget->enclosingScrollArea();
+    QVERIFY(area);
+    QScrollBar* vbar = area->verticalScrollBar();
+    QVERIFY(vbar->maximum() > 0);
+
+    // The grid maps pitch 127 to row 0; each row is 12 px tall. The two notes
+    // span rows 27..103, so the vertical scroll must centre that range.
+    constexpr int kRowHeight = 12;
+    const int viewportHeight = area->viewport()->height();
+    const int top = (127 - 100) * kRowHeight;
+    const int bottom = (127 - 60) * kRowHeight + kRowHeight;
+    const int expected = std::clamp((top + bottom) / 2 - viewportHeight / 2,
+                                    0, vbar->maximum());
+    QCOMPARE(vbar->value(), expected);
+
+    // Both note rows are inside the visible viewport.
+    for (int pitch : {60, 100}) {
+        const int y = (127 - pitch) * kRowHeight;
+        QVERIFY(y >= vbar->value());
+        QVERIFY(y + kRowHeight <= vbar->value() + viewportHeight);
+    }
+
+    // Only the vertical position is changed.
+    QCOMPARE(area->horizontalScrollBar()->value(), 0);
+}
+
+
+void PianoRollTest::pianoRollEmptyClipDoesNotScroll() {
+    Project project;
+    project.addMidiTrack("Midi 1");
+    auto clip = std::make_shared<MidiClip>();
+    clip->setLengthTicks(MidiClip::kPPQ * 16);
+    MidiEvent ev;
+    ev.setClip(clip);
+    ev.setStartSample(0);
+    ev.setDurationSample(48000);
+    project.tracks()[0].addMidiEvent(ev);
+
+    Settings settings;
+    AudioEngine engine;
+    MainWindow window(project, engine, settings);
+    window.show();
+    window.openPianoRoll(0, project.tracks()[0].midiEvents()[0].id());
+    QCoreApplication::processEvents();
+
+    auto* widget = window.m_pianoRollWindows[0]->findChild<PianoRollWidget*>();
+    QVERIFY(widget);
+    auto* area = widget->enclosingScrollArea();
+    QVERIFY(area);
+    QCOMPARE(area->verticalScrollBar()->value(), 0);
+    QCOMPARE(area->horizontalScrollBar()->value(), 0);
+}
+
+
+void PianoRollTest::pianoRollVerticalCenterClampsAtEdges() {
+    // A note at the top or bottom of the pitch range stays visible: the scroll
+    // target is clamped to the scrollbar bounds instead of going out of range.
+    for (int pitch : {127, 0}) {
+        Project project;
+        project.addMidiTrack("Midi 1");
+        auto clip = std::make_shared<MidiClip>();
+        clip->setLengthTicks(MidiClip::kPPQ * 16);
+        MidiEvent ev;
+        ev.setClip(clip);
+        ev.setStartSample(0);
+        ev.setDurationSample(48000);
+        project.tracks()[0].addMidiEvent(ev);
+        clip->addNote(pitch, 100, 0, MidiClip::kPPQ);
+
+        Settings settings;
+        AudioEngine engine;
+        MainWindow window(project, engine, settings);
+        window.show();
+        window.openPianoRoll(0, project.tracks()[0].midiEvents()[0].id());
+        QCoreApplication::processEvents();
+
+        auto* widget = window.m_pianoRollWindows[0]->findChild<PianoRollWidget*>();
+        QVERIFY(widget);
+        auto* area = widget->enclosingScrollArea();
+        QVERIFY(area);
+        QScrollBar* vbar = area->verticalScrollBar();
+        QVERIFY(vbar->maximum() > 0);
+
+        constexpr int kRowHeight = 12;
+        const int y = (127 - pitch) * kRowHeight;
+        if (pitch == 127)
+            QCOMPARE(vbar->value(), 0);
+        else
+            QCOMPARE(vbar->value(), vbar->maximum());
+        QVERIFY(y >= vbar->value());
+        QVERIFY(y + kRowHeight <= vbar->value() + area->viewport()->height());
+    }
 }
 
 
