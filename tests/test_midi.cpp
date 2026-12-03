@@ -30,6 +30,9 @@ private slots:
     void recorderControlEventsIntoHintEvent();
     void messagePredicates();
     void schedulerSendsControlEventsWithChannel();
+    void schedulerReleasesNoteMovedDuringPlayback();
+    void schedulerReleasesNoteMovedBeforePlayhead();
+    void schedulerReleasesDeletedActiveNote();
     void reapplyControlStateOnSeek();
     void openFirstDeviceWhenPresent();
     void cancelReleasesHeldPreviewNotes();
@@ -491,6 +494,139 @@ void TestMidi::schedulerSendsControlEventsWithChannel() {
     engine.scheduleMidiTracks(&project, 512, 20000);
     QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(0));
 }
+
+void TestMidi::schedulerReleasesNoteMovedDuringPlayback() {
+    Project project;
+    Instrument inst;
+    inst.setName("Synth");
+    project.addInstrument(std::move(inst));
+
+    Track* track = project.addMidiTrack("Midi 1");
+    track->setInstrumentIndex(0);
+    track->setMidiChannel(3);
+
+    auto clip = std::make_shared<MidiClip>();
+    const int64_t noteId = clip->addNote(60, 100, 0, MidiClip::kPPQ * 4);
+    MidiEvent ev;
+    ev.setClip(clip);
+    ev.setStartSample(0);
+    ev.setOffsetSample(0);
+    ev.setDurationSample(200000);
+    track->addMidiEvent(ev);
+
+    AudioEngine engine;
+    engine.setProject(&project);
+    engine.ensureInstrumentMidiBuffers(1);
+    engine.m_instrumentMidi[0].clear();
+
+    // The note starts and is tracked as active.
+    engine.scheduleMidiTracks(&project, 512, 0);
+    QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(1));
+    QVERIFY(engine.m_instrumentMidi[0][0].isNoteOn());
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(1));
+
+    // An unchanged note keeps sounding across a block: no message is emitted.
+    engine.m_instrumentMidi[0].clear();
+    engine.scheduleMidiTracks(&project, 512, 512);
+    QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(0));
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(1));
+
+    // Dragging the note to another pitch while it sounds must release the
+    // voice that was started with the old pitch.
+    MidiNote* note = clip->findNote(noteId);
+    QVERIFY(note);
+    note->pitch = 64;
+    clip->bumpRevision();
+
+    engine.m_instrumentMidi[0].clear();
+    engine.scheduleMidiTracks(&project, 512, 5000);
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(0));
+    QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(1));
+    QVERIFY(engine.m_instrumentMidi[0][0].isNoteOff());
+    QCOMPARE(int(engine.m_instrumentMidi[0][0].data1), 60);
+}
+
+
+void TestMidi::schedulerReleasesNoteMovedBeforePlayhead() {
+    Project project;
+    Instrument inst;
+    inst.setName("Synth");
+    project.addInstrument(std::move(inst));
+
+    Track* track = project.addMidiTrack("Midi 1");
+    track->setInstrumentIndex(0);
+
+    auto clip = std::make_shared<MidiClip>();
+    const int64_t noteId = clip->addNote(60, 100, 0, MidiClip::kPPQ * 4);
+    MidiEvent ev;
+    ev.setClip(clip);
+    ev.setStartSample(0);
+    ev.setOffsetSample(0);
+    ev.setDurationSample(200000);
+    track->addMidiEvent(ev);
+
+    AudioEngine engine;
+    engine.setProject(&project);
+    engine.ensureInstrumentMidiBuffers(1);
+    engine.m_instrumentMidi[0].clear();
+
+    engine.scheduleMidiTracks(&project, 512, 0);
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(1));
+
+    // Shrinking the note so its new end lies before the playhead used to skip
+    // the note-off forever; the edited active note must be released instead.
+    MidiNote* note = clip->findNote(noteId);
+    QVERIFY(note);
+    note->durationTicks = 10;
+    clip->bumpRevision();
+
+    engine.m_instrumentMidi[0].clear();
+    engine.scheduleMidiTracks(&project, 512, 5000);
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(0));
+    QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(1));
+    QVERIFY(engine.m_instrumentMidi[0][0].isNoteOff());
+    QCOMPARE(int(engine.m_instrumentMidi[0][0].data1), 60);
+}
+
+
+void TestMidi::schedulerReleasesDeletedActiveNote() {
+    Project project;
+    Instrument inst;
+    inst.setName("Synth");
+    project.addInstrument(std::move(inst));
+
+    Track* track = project.addMidiTrack("Midi 1");
+    track->setInstrumentIndex(0);
+
+    auto clip = std::make_shared<MidiClip>();
+    const int64_t noteId = clip->addNote(60, 100, 0, MidiClip::kPPQ * 4);
+    MidiEvent ev;
+    ev.setClip(clip);
+    ev.setStartSample(0);
+    ev.setOffsetSample(0);
+    ev.setDurationSample(200000);
+    track->addMidiEvent(ev);
+
+    AudioEngine engine;
+    engine.setProject(&project);
+    engine.ensureInstrumentMidiBuffers(1);
+    engine.m_instrumentMidi[0].clear();
+
+    engine.scheduleMidiTracks(&project, 512, 0);
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(1));
+
+    // Deleting the sounding note must also deliver its note-off.
+    QVERIFY(clip->removeNote(noteId));
+    clip->bumpRevision();
+
+    engine.m_instrumentMidi[0].clear();
+    engine.scheduleMidiTracks(&project, 512, 5000);
+    QCOMPARE(engine.m_activeMidiNotes.size(), size_t(0));
+    QCOMPARE(engine.m_instrumentMidi[0].size(), size_t(1));
+    QVERIFY(engine.m_instrumentMidi[0][0].isNoteOff());
+    QCOMPARE(int(engine.m_instrumentMidi[0][0].data1), 60);
+}
+
 
 void TestMidi::reapplyControlStateOnSeek() {
     Project project;

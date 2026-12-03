@@ -25,6 +25,7 @@ class PluginChain;
 class AudioBus;
 class AudioEvent;
 class AudioClip;
+class MidiClip;
 
 class TestMidi;
 
@@ -374,8 +375,17 @@ private:
         bool toInstrument = false;
         uint8_t channel = 0;
         uint8_t pitch = 0;
+        // Note geometry captured when the note-on was scheduled. Compared with
+        // the model each block so a note edited during playback (moved,
+        // resized, re-pitched or deleted) is released with its original pitch
+        // instead of ringing forever.
+        int64_t startTick = 0;
+        int64_t endTick = 0;
     };
     void sendActiveNoteOff(const ActiveMidiNote& note, int sampleOffset);
+    // Audio-thread: send note-offs for active notes of `eventId` whose model
+    // data no longer matches what was scheduled (or that were deleted).
+    void releaseChangedActiveNotes(int trackIndex, int64_t eventId, const MidiClip& clip);
     std::vector<ActiveMidiNote> m_activeMidiNotes;
 
     // Control events (CC / pitch bend) already delivered during the current

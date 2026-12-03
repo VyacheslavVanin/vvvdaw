@@ -165,6 +165,31 @@ void AudioEngine::sendActiveNoteOff(const ActiveMidiNote& note, int sampleOffset
 }
 
 
+void AudioEngine::releaseChangedActiveNotes(int trackIndex, int64_t eventId,
+                                            const MidiClip& clip) {
+    for (auto it = m_activeMidiNotes.begin(); it != m_activeMidiNotes.end();) {
+        if (it->trackIndex != trackIndex || it->eventId != eventId) {
+            ++it;
+            continue;
+        }
+        auto match = std::find_if(clip.notes().begin(), clip.notes().end(),
+                                  [&](const MidiNote& n) { return n.id == it->noteId; });
+        if (match != clip.notes().end()
+            && match->pitch == it->pitch
+            && match->startTick == it->startTick
+            && match->endTick() == it->endTick) {
+            ++it;
+            continue;
+        }
+        // The note was moved / resized / re-pitched or deleted while it was
+        // sounding. Release the voice with the pitch it was started with,
+        // otherwise the synth keeps the old note held forever.
+        sendActiveNoteOff(*it, 0);
+        it = m_activeMidiNotes.erase(it);
+    }
+}
+
+
 void AudioEngine::flushActiveMidiNotes() {
     for (const auto& an : m_activeMidiNotes)
         sendActiveNoteOff(an, 0);
@@ -231,6 +256,11 @@ void AudioEngine::scheduleMidiTracks(Project* proj, unsigned long frameCount, in
             if (pos + static_cast<int64_t>(frameCount) <= event.startSample())
                 continue;
 
+            // Cut voices whose note was edited during playback before the
+            // regular note scan below (which only knows the current model data
+            // and could otherwise miss their note-off entirely).
+            releaseChangedActiveNotes(trackIndex, event.id(), *clip);
+
             int64_t offsetTicks = proj->samplesToTicks(event.offsetSample());
             scheduleControlEvents(proj, trackIndex, event, offsetTicks, destIdx,
                                   toInstrument, channel, pos, frameCount);
@@ -285,6 +315,8 @@ void AudioEngine::scheduleMidiTracks(Project* proj, unsigned long frameCount, in
                         an.toInstrument = toInstrument;
                         an.channel = channel;
                         an.pitch = static_cast<uint8_t>(note.pitch);
+                        an.startTick = note.startTick;
+                        an.endTick = note.endTick();
                         m_activeMidiNotes.push_back(an);
                     }
                 }
